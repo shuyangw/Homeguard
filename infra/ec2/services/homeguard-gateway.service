@@ -23,10 +23,13 @@ Environment="DISPLAY=:1"
 
 # Render IBC config from template (resolve env vars), then launch Gateway
 ExecStartPre=/bin/bash -c 'envsubst < /home/ec2-user/Homeguard/config/ibkr/ibc-config.ini.template > /home/ec2-user/ibc-config.ini'
-ExecStart=/opt/ibc/scripts/ibcstart.sh 1037 -g \
+# Gateway 10.48+ needs IBC 3.24.2+ and, on ARM64, a Java 25 runtime.
+# Rollback: the 10.37 install is kept; switch back to 1037, /opt/ibc and bellsoft-java17.
+ExecStart=/opt/ibc-3.24.2/scripts/ibcstart.sh 1050 -g \
     --tws-path=/home/ec2-user/Jts \
     --ibc-ini=/home/ec2-user/ibc-config.ini \
-    --java-path=/usr/lib/jvm/bellsoft-java17-full.aarch64/bin
+    --ibc-path=/opt/ibc-3.24.2 \
+    --java-path=/usr/lib/jvm/bellsoft-java25-full.aarch64/bin
 
 Restart=always
 RestartSec=60

@@ -1,47 +1,53 @@
 #!/bin/bash
 # Install IB Gateway stack on EC2 (ARM64).
-# Idempotent: safe to run multiple times.
+# Idempotent: safe to run multiple times. Each Gateway, IBC and JDK version is
+# installed side by side, so an upgrade leaves the previous version for rollback.
 # Usage: bash infra/ec2/install_ibkr_gateway.sh
 
 set -e
 
 REPO_DIR="/home/ec2-user/Homeguard"
-IBC_VERSION="3.23.0"
-JDK_VERSION="17.0.14+10"
+IBC_VERSION="3.24.2"
+JDK_VERSION="25.0.5.0.3+5"
+GATEWAY_MAJOR="1050"
+JAVA_HOME_PATH="/usr/lib/jvm/bellsoft-java25-full.aarch64"
+GATEWAY_DIR="/home/ec2-user/ibgateway-${GATEWAY_MAJOR}"
+IBC_DIR="/opt/ibc-${IBC_VERSION}"
 
 echo "[1/6] Installing system dependencies..."
 sudo yum install -y xorg-x11-server-Xvfb gettext libXi libXtst alsa-lib
 
-echo "[2/6] Installing Bellsoft Liberica JDK 17 (aarch64 Full)..."
-if ! java -version 2>&1 | grep -q "17"; then
+echo "[2/6] Installing Bellsoft Liberica JDK 25 (aarch64 Full)..."
+# Gateway 10.48+ targets Java 25 and its installer rejects any other major version.
+if [ ! -x "${JAVA_HOME_PATH}/bin/java" ]; then
     cd /tmp
-    wget -q "https://download.bell-sw.com/java/${JDK_VERSION}/bellsoft-jdk${JDK_VERSION}-linux-aarch64-full.rpm"
-    sudo rpm -ivh "bellsoft-jdk${JDK_VERSION}-linux-aarch64-full.rpm" || true
+    wget -q "https://github.com/bell-sw/Liberica/releases/download/${JDK_VERSION}/bellsoft-jdk${JDK_VERSION}-linux-aarch64-full.rpm"
+    sudo rpm -ivh "bellsoft-jdk${JDK_VERSION}-linux-aarch64-full.rpm"
 fi
 
-echo "[3/6] Installing IB Gateway (stable)..."
-if [ ! -d /home/ec2-user/ibgateway ]; then
-    # Installer bundles x64 JRE; on ARM64 we patch it to use the system JDK
+echo "[3/6] Installing IB Gateway (stable) into ${GATEWAY_DIR}..."
+if [ ! -d "${GATEWAY_DIR}" ]; then
     mkdir -p /home/ec2-user/tmp
     cd /home/ec2-user/tmp
-    wget -q https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-linux-x64.sh
-    chmod +x ibgateway-stable-standalone-linux-x64.sh
-    cp ibgateway-stable-standalone-linux-x64.sh ibgateway-patched.sh
-    JAVA_HOME_PATH="/usr/lib/jvm/bellsoft-java17-full.aarch64"
-    sed -i "s|app_java_home=\`pwd\`\$|app_java_home=${JAVA_HOME_PATH}|" ibgateway-patched.sh
-    sed -i 's|app_java_home=$app_java_home/jre|# patched: using system JDK|' ibgateway-patched.sh
-    export TMPDIR=/home/ec2-user/tmp
-    sudo -u ec2-user bash ibgateway-patched.sh -q -dir /home/ec2-user/ibgateway
+    wget -q -O ibgateway-stable.sh https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-linux-x64.sh
+    # The installer bundles an x64 JRE; skip it and use the ARM64 JDK instead.
+    TMPDIR=/home/ec2-user/tmp INSTALL4J_DISABLE_BUNDLED_JRE=true INSTALL4J_JAVA_HOME_OVERRIDE="${JAVA_HOME_PATH}" \
+        bash ibgateway-stable.sh -q -dir "${GATEWAY_DIR}"
+    grep -q "IB Gateway ${GATEWAY_MAJOR:0:2}.${GATEWAY_MAJOR:2}" "${GATEWAY_DIR}/.install4j/i4jparams.conf" \
+        || { echo "[-] Stable channel is no longer ${GATEWAY_MAJOR}; update GATEWAY_MAJOR and the systemd unit"; exit 1; }
 fi
+# IBC looks for the Gateway under <tws-path>/ibgateway/<major>.
+mkdir -p /home/ec2-user/Jts/ibgateway
+ln -sfn "${GATEWAY_DIR}" "/home/ec2-user/Jts/ibgateway/${GATEWAY_MAJOR}"
 
-echo "[4/6] Installing IBC ${IBC_VERSION}..."
-if [ ! -d /opt/ibc ] || ! grep -q "${IBC_VERSION}" /opt/ibc/version 2>/dev/null; then
+echo "[4/6] Installing IBC ${IBC_VERSION} into ${IBC_DIR}..."
+if [ ! -f "${IBC_DIR}/version" ]; then
     cd /tmp
     wget -q "https://github.com/IbcAlpha/IBC/releases/download/${IBC_VERSION}/IBCLinux-${IBC_VERSION}.zip"
-    sudo mkdir -p /opt/ibc
-    sudo unzip -o "IBCLinux-${IBC_VERSION}.zip" -d /opt/ibc
-    sudo chmod +x /opt/ibc/scripts/*.sh
-    echo "${IBC_VERSION}" | sudo tee /opt/ibc/version > /dev/null
+    sudo mkdir -p "${IBC_DIR}"
+    sudo unzip -o "IBCLinux-${IBC_VERSION}.zip" -d "${IBC_DIR}"
+    sudo chmod +x "${IBC_DIR}"/*.sh "${IBC_DIR}"/scripts/*.sh
+    echo "${IBC_VERSION}" | sudo tee "${IBC_DIR}/version" > /dev/null
 fi
 
 echo "[5/6] Installing systemd services..."
@@ -55,7 +61,7 @@ echo "[6/6] Adding 2FA reminder to crontab..."
 (crontab -l 2>/dev/null | grep -v "ibkr-2fa-reminder"; echo "0 8 * * 0 echo 'IB Gateway needs 2FA approval after weekly restart' | logger -t ibkr-2fa") | crontab -
 
 echo ""
-echo "[+] IB Gateway stack installed (IBC ${IBC_VERSION})."
+echo "[+] IB Gateway ${GATEWAY_MAJOR} stack installed (IBC ${IBC_VERSION}, JDK ${JDK_VERSION})."
 echo ""
 echo "    Configure credentials in .env:"
 echo "      IBKR_USERNAME, IBKR_PASSWORD, IBKR_TRADING_MODE, IBKR_GATEWAY_PORT"
